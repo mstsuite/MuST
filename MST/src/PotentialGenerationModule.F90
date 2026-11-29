@@ -1,6 +1,6 @@
 Module PotentialGenerationModule
    use KindParamModule, only : IntKind, RealKind, CmplxKind
-   use ErrorHandlerModule, only : ErrorHandler, StopHandler
+   use ErrorHandlerModule, only : ErrorHandler, StopHandler, WarningHandler
    use MathParamModule, only : CZERO, ZERO, ONE, TWO, THREE, FOUR,    &
                                FIVE, SIX, THIRD, HALF, SQRTM1, PI,    &
                                PI2, PI4, SQRT_PI, TEN2m6, TEN2m7,     &
@@ -1241,10 +1241,6 @@ contains
    use Atom2ProcModule, only : getLocalIndex, getAtom2ProcInGroup
    use AtomModule, only : getLocalSpeciesContent
 !
-#ifdef POT_DEBUG
-   use SurfElementsModule, only : getSurfAverage
-#endif
-!
    use PotentialTypeModule, only : isMuffintinASAPotential,            &
                                    isMuffintinPotential, isASAPotential
 !
@@ -1278,12 +1274,6 @@ contains
    integer (kind=IntKind), pointer :: global_table_line(:)
 !
    real (kind=RealKind) :: pot_r, pot_i, vol_ints, vtmp, vs, vs_mt, rfac
-#ifdef POT_DEBUG
-   real (kind=RealKind) :: pot_aver(2), vol_int(6)
-   real (kind=RealKind) :: potaver_tilda, potaver_hat,                 &
-                           potaver_madelung, potaver_Coulomb
-   real (kind=RealKind) :: membuf(6)
-#endif
    real (kind=RealKind), pointer :: r_mesh(:)
    real (kind=RealKind) :: t0, t1
 !
@@ -1392,21 +1382,21 @@ contains
 !        -------------------------------------------------------------
          call calIntraPot()
 !        -------------------------------------------------------------
-         if (MyPE == 0) then
+         if (node_print_level >= 0) then
             write(6,'(/,a,f10.5)')'Time:: calIntraPot: ',getTime()-t1
          endif
          t1 = getTime()
 !        -------------------------------------------------------------
          call calInterPlusMadPot()
 !        -------------------------------------------------------------
-         if (MyPE == 0) then
+         if (node_print_level >= 0) then
             write(6,'(/,a,f10.5,/)')'Time:: calInterPlusMadPot: ',getTime()-t1
          endif
          t1 = getTime()
 !        -------------------------------------------------------------
          call calFFTPseudoPot()
 !        -------------------------------------------------------------
-         if (MyPE == 0) then
+         if (node_print_level >= 0) then
             write(6,'(/,a,f10.5)')'Time:: calFFTPseudoPot: ',getTime()-t1
          endif
       endif
@@ -1419,7 +1409,7 @@ contains
 !           ----------------------------------------------------------
          enddo
       enddo
-      if (MyPE == 0) then
+      if (node_print_level >= 0) then
          write(6,'(/,a,f10.5,/)')'Time:: calExchangeJl: ',getTime()-t1
       endif
 !
@@ -1492,76 +1482,9 @@ contains
             enddo
          enddo
       enddo
-      if (MyPE == 0) then
+      if (node_print_level >= 0) then
          write(6,'(a,f10.5)')'Time:: computeNewPotentail:: Loop_id 1: ',getTime()-t1
       endif
-!
-#ifdef POT_DEBUG
-      vol_int = ZERO
-!
-      pot_aver(1:2) = ZERO
-      potaver_tilda    = ZERO
-      potaver_madelung = ZERO
-      potaver_hat      = ZERO
-      potaver_Coulomb  = ZERO
-      do id = 1,LocalNumAtoms
-         nRpts = Potential(id)%n_Rpts
-         r_mesh => Potential(id)%Grid%r_mesh(1:nRpts)
-         lmax = Potential(id)%lmax
-         jmax = Potential(id)%jmax
-         jmt  = Potential(id)%jmt
-         do ia = 1, Potential(id)%NumSpecies
-            do is = 1,n_spin_pola
-               pot_l => Potential(id)%potL(:,:,is,ia)
-               pot_aver(is) = pot_aver(is) + &
-                              getSurfAverage(id,nRpts,lmax,r_mesh,pot_l)
-            enddo
-            pot_l => Potential(id)%potL_Tilda(:,:,ia)
-            pot_r = getSurfAverage(id,nRpts,lmax,r_mesh,pot_l)
-            potaver_tilda = potaver_tilda + pot_r*getLocalSpeciesContent(id,ia)
-            pot_l => Potential(id)%potL_Coulomb(:,:,ia)
-            pot_r = getSurfAverage(id,nRpts,lmax,r_mesh,pot_l)
-            potaver_Coulomb = potaver_Coulomb + pot_r*getLocalSpeciesContent(id,ia)
-         enddo
-         pot_l => Potential(id)%potL_Madelung(:,:)
-         pot_r = getSurfAverage(id,nRpts,lmax,r_mesh,pot_l)
-         potaver_madelung = potaver_madelung + pot_r
-         if (.not.isMTFP) then
-            pot_l => Potential(id)%potL_Pseudo(:,:)
-            pot_r = getSurfAverage(id,nRpts,lmax,r_mesh,pot_l)
-            potaver_hat = potaver_hat + pot_r*getLocalSpeciesContent(id,ia)
-         endif
-      enddo
-!
-      write(6,'(/,a,/)')   'Surface average potential before global sum:'
-      write(6,'(a,2f13.6)') "             Total    :", pot_aver(1:n_spin_pola)
-      write(6,'(a,f13.6)')  '             Tilda    :', potaver_tilda
-      write(6,'(a,f13.6)')  '             Madelung :', potaver_madelung
-      write(6,'(a,f13.6)')  '             Hat      :', potaver_hat
-      write(6,'(a,f13.6)')  '             Coulomb  :', potaver_Coulomb
-!
-      membuf(1) = pot_aver(1)
-      membuf(2) = pot_aver(2)
-      membuf(3) = potaver_tilda
-      membuf(4) = potaver_madelung
-      membuf(5) = potaver_hat
-      membuf(6) = potaver_Coulomb
-!     ---------------------------------------------------------------
-      call GlobalSumInGroup(GroupID,membuf,6)
-!     ---------------------------------------------------------------
-      pot_aver(1:2) = membuf(1:2)/real(GlobalNumAtoms,kind=RealKind)
-      potaver_tilda = membuf(3)/real(GlobalNumAtoms,kind=RealKind)
-      potaver_madelung = membuf(4)/real(GlobalNumAtoms,kind=RealKind)
-      potaver_hat = membuf(5)/real(GlobalNumAtoms,kind=RealKind)
-      potaver_Coulomb = membuf(6)/real(GlobalNumAtoms,kind=RealKind)
-!
-      write(6,'(/,a,/)')   'Surface average potential after global sum:'
-      write(6,'(a,2f13.6)') "             Total    :", pot_aver(1:n_spin_pola)
-      write(6,'(a,f13.6)')  '             Tilda    :', potaver_tilda
-      write(6,'(a,f13.6)')  '             Madelung :', potaver_madelung
-      write(6,'(a,f13.6)')  '             Hat      :', potaver_hat
-      write(6,'(a,f13.6)')  '             Coulomb  :', potaver_Coulomb
-#endif
 !
       t1 = getTime()
       do id = 1,LocalNumAtoms
@@ -1572,96 +1495,111 @@ contains
          jend = Potential(id)%jend
          vol_ints = getVolume(id)-getInscrSphVolume(id)
          flag_jl => Potential(id)%PotCompFlag(1:jmax)
-         if ( isChargeSymmOn ) then
+         if ( isChargeSymmOn ) then  ! Apply the system symmetry constrain
             p_flags => getSymmetryFlags(id)
             flag_jl(1:jmax) = p_flags(1:jmax)
             do ia = 1, Potential(id)%NumSpecies
                do is = 1,n_spin_pola
                   do jl = 1,jmax
-                     if ( flag_jl(jl) ==0 ) then
-                        Potential(id)%potL(1:nRpts,jl,is,ia) = CZERO
-                        Potential(id)%potL_Exch(1:nRpts,jl,is,ia) = CZERO
-                        Potential(id)%enL_Exch(1:nRpts,jl,is,ia) = CZERO
+!                    -----------------------------------------------------------
+                     call applyComponentFlag(Potential(id)%potL(:,jl,is,ia), flag_jl(jl), nRpts, 1)
+                     call applyComponentFlag(Potential(id)%potL_Exch(:,jl,is,ia), flag_jl(jl), nRpts, 1)
+                     call applyComponentFlag(Potential(id)%enL_Exch(:,jl,is,ia), flag_jl(jl), nRpts, 1)
+!                    -----------------------------------------------------------
+!!                   if ( flag_jl(jl) ==0 ) then
+!!                      Potential(id)%potL(1:nRpts,jl,is,ia) = CZERO
+!!                      Potential(id)%potL_Exch(1:nRpts,jl,is,ia) = CZERO
+!!                      Potential(id)%enL_Exch(1:nRpts,jl,is,ia) = CZERO
 #ifdef UNCOMMENT
-                     else if ( flag_jl(jl) == 1 ) then
-                        do ir = 1,nRpts
-                           pot_r = real(Potential(id)%potL(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%potL(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                           pot_r = real(Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                           pot_r = real(Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(pot_r,ZERO,kind=CmplxKind)
-                        enddo
-                     else if ( flag_jl(jl) == 2 ) then
-                        do ir = 1,nRpts
-                           pot_r = real( cfact*Potential(id)%potL(ir,jl,is,ia),kind=RealKind )
-                           Potential(id)%potL(ir,jl,is,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                           pot_r = real( cfact*Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind )
-                           Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                           pot_r = real( cfact*Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind )
-                           Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(ZERO,pot_r,kind=CmplxKind)
-                        enddo
+!!                   else if ( flag_jl(jl) == 1 ) then
+!!                      do ir = 1,nRpts
+!!                         pot_r = real(Potential(id)%potL(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%potL(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                         pot_r = real(Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                         pot_r = real(Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                      enddo
+!!                   else if ( flag_jl(jl) == 2 ) then
+!!                      do ir = 1,nRpts
+!!                         pot_r = real( cfact*Potential(id)%potL(ir,jl,is,ia),kind=RealKind )
+!!                         Potential(id)%potL(ir,jl,is,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                         pot_r = real( cfact*Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind )
+!!                         Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                         pot_r = real( cfact*Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind )
+!!                         Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                      enddo
 #endif
-                     endif
+!!                   endif
                   enddo
                enddo
                do jl = 1,jmax
-                  if ( flag_jl(jl) ==0 ) then
-                     Potential(id)%potL_Coulomb(1:nRpts,jl,ia)  = CZERO
-                     Potential(id)%potL_Tilda(1:nRpts,jl,ia)    = CZERO
+!                 --------------------------------------------------------------
+                  call applyComponentFlag(Potential(id)%potL_Coulomb(:,jl,ia), flag_jl(jl), nRpts, 1)
+                  call applyComponentFlag(Potential(id)%potL_Tilda(:,jl,ia), flag_jl(jl), nRpts, 1)
+!                 --------------------------------------------------------------
+!!                if ( flag_jl(jl) ==0 ) then
+!!                   Potential(id)%potL_Coulomb(1:nRpts,jl,ia)  = CZERO
+!!                   Potential(id)%potL_Tilda(1:nRpts,jl,ia)    = CZERO
 #ifdef UNCOMMENT
-                  else if ( flag_jl(jl) == 1 ) then
-                     do ir = 1,nRpts
-                        pot_r = real(Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind)
-                        Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                        pot_r = real(Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind)
-                        Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                     enddo
-                  else if ( flag_jl(jl) == 2 ) then
-                     do ir = 1,nRpts
-                        pot_r = real( cfact*Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind )
-                        Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                        pot_r = real( cfact*Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind )
-                        Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                     enddo
+!!                else if ( flag_jl(jl) == 1 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real(Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind)
+!!                      Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                      pot_r = real(Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind)
+!!                      Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                   enddo
+!!                else if ( flag_jl(jl) == 2 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real( cfact*Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind )
+!!                      Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                      pot_r = real( cfact*Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind )
+!!                      Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                   enddo
 #endif
-                  endif
+!!                endif
                enddo
             enddo
             do jl = 1,jmax
-               if ( flag_jl(jl) ==0 ) then
-                  Potential(id)%potL_Madelung(1:nRpts,jl) = CZERO
+!              -----------------------------------------------------------------
+               call applyComponentFlag(Potential(id)%potL_Madelung(:,jl), flag_jl(jl), nRpts, 1)
+!              -----------------------------------------------------------------
+!!             if ( flag_jl(jl) ==0 ) then
+!!                Potential(id)%potL_Madelung(1:nRpts,jl) = CZERO
 #ifdef UNCOMMENT
-               else if ( flag_jl(jl) == 1 ) then
-                  do ir = 1,nRpts
-                     pot_r = real(Potential(id)%potL_Madelung(ir,jl),kind=RealKind)
-                     Potential(id)%potL_Madelung(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                  enddo
-               else if ( flag_jl(jl) == 2 ) then
-                  do ir = 1,nRpts
-                     pot_r = real( cfact*Potential(id)%potL_Madelung(ir,jl),kind=RealKind )
-                     Potential(id)%potL_Madelung(ir,jl)  = cmplx(ZERO,pot_r,kind=CmplxKind)
-                  enddo
+!!             else if ( flag_jl(jl) == 1 ) then
+!!                do ir = 1,nRpts
+!!                   pot_r = real(Potential(id)%potL_Madelung(ir,jl),kind=RealKind)
+!!                   Potential(id)%potL_Madelung(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                enddo
+!!             else if ( flag_jl(jl) == 2 ) then
+!!                do ir = 1,nRpts
+!!                   pot_r = real( cfact*Potential(id)%potL_Madelung(ir,jl),kind=RealKind )
+!!                   Potential(id)%potL_Madelung(ir,jl)  = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                enddo
 #endif
-               endif
+!!             endif
             enddo
             if (.not.isMTFP) then
                do jl = 1,jmax
-                  if ( flag_jl(jl) ==0 ) then
-                     Potential(id)%potL_Pseudo(1:nRpts,jl) = CZERO
+!                 --------------------------------------------------------------
+                  call applyComponentFlag(Potential(id)%potL_Pseudo(:,jl), flag_jl(jl), nRpts, 1)
+!                 --------------------------------------------------------------
+!!                if ( flag_jl(jl) ==0 ) then
+!!                   Potential(id)%potL_Pseudo(1:nRpts,jl) = CZERO
 #ifdef UNCOMMENT
-                  else if ( flag_jl(jl) == 1 ) then
-                     do ir = 1,nRpts
-                        pot_r = real(Potential(id)%potL_Pseudo(ir,jl),kind=RealKind)
-                        Potential(id)%potL_Pseudo(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                     enddo
-                  else if ( flag_jl(jl) == 2 ) then
-                     do ir = 1,nRpts
-                        pot_r = real( cfact*Potential(id)%potL_Pseudo(ir,jl),kind=RealKind )
-                        Potential(id)%potL_Pseudo(ir,jl)  = cmplx(ZERO,pot_r,kind=CmplxKind)
-                     enddo
+!!                else if ( flag_jl(jl) == 1 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real(Potential(id)%potL_Pseudo(ir,jl),kind=RealKind)
+!!                      Potential(id)%potL_Pseudo(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                   enddo
+!!                else if ( flag_jl(jl) == 2 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real( cfact*Potential(id)%potL_Pseudo(ir,jl),kind=RealKind )
+!!                      Potential(id)%potL_Pseudo(ir,jl)  = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                   enddo
 #endif
-                  endif
+!!                endif
                enddo
             endif
          else
@@ -1726,31 +1664,37 @@ contains
                enddo
             enddo
             do ia = 1, Potential(id)%NumSpecies
+!              Apply flag_jl tag to the spin-dependent potential components.........
                do is = 1,n_spin_pola
                   do jl = 2,jmax
-                     if ( flag_jl(jl) == 0 ) then
-                        Potential(id)%potL(1:nRpts,jl,is,ia) = CZERO
-                        Potential(id)%potL_Exch(1:nRpts,jl,is,ia)  = CZERO
-                        Potential(id)%enL_Exch(1:nRpts,jl,is,ia)   = CZERO
-                     else if (flag_jl(jl) == 1) then
-                        do ir = 1,nRpts
-                           pot_r = real(Potential(id)%potL(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%potL(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                           pot_r = real(Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                           pot_r = real(Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(pot_r,ZERO,kind=CmplxKind)
-                        enddo
-                     else if (flag_jl(jl) == 2) then
-                        do ir = 1,nRpts
-                           pot_i = real(cfact*Potential(id)%potL(ir,jl,is,ia),kind=RealKind)
-                           Potential(id)%potL(ir,jl,is,ia) = cmplx(ZERO,pot_i,kind=CmplxKind)
-                           pot_i = real(cfact*Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind )
-                           Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(ZERO,pot_i,kind=CmplxKind)
-                           pot_i = real(cfact*Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind )
-                           Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(ZERO,pot_i,kind=CmplxKind)
-                        enddo
-                     endif
+!                    -----------------------------------------------------------
+                     call applyComponentFlag(Potential(id)%potL(:,jl,is,ia), flag_jl(jl), nRpts, 0)
+                     call applyComponentFlag(Potential(id)%potL_Exch(:,jl,is,ia), flag_jl(jl), nRpts, 0)
+                     call applyComponentFlag(Potential(id)%enL_Exch(:,jl,is,ia), flag_jl(jl), nRpts, 0)
+!                    -----------------------------------------------------------
+!!                   if ( flag_jl(jl) == 0 ) then
+!!                      Potential(id)%potL(1:nRpts,jl,is,ia) = CZERO
+!!                      Potential(id)%potL_Exch(1:nRpts,jl,is,ia)  = CZERO
+!!                      Potential(id)%enL_Exch(1:nRpts,jl,is,ia)   = CZERO
+!!                   else if (flag_jl(jl) == 1) then
+!!                      do ir = 1,nRpts
+!!                         pot_r = real(Potential(id)%potL(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%potL(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                         pot_r = real(Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                         pot_r = real(Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                      enddo
+!!                   else if (flag_jl(jl) == 2) then
+!!                      do ir = 1,nRpts
+!!                         pot_i = real(cfact*Potential(id)%potL(ir,jl,is,ia),kind=RealKind)
+!!                         Potential(id)%potL(ir,jl,is,ia) = cmplx(ZERO,pot_i,kind=CmplxKind)
+!!                         pot_i = real(cfact*Potential(id)%potL_Exch(ir,jl,is,ia),kind=RealKind )
+!!                         Potential(id)%potL_Exch(ir,jl,is,ia) = cmplx(ZERO,pot_i,kind=CmplxKind)
+!!                         pot_i = real(cfact*Potential(id)%enL_Exch(ir,jl,is,ia),kind=RealKind )
+!!                         Potential(id)%enL_Exch(ir,jl,is,ia)  = cmplx(ZERO,pot_i,kind=CmplxKind)
+!!                      enddo
+!!                   endif
 #ifdef UNCOMMENT
                      l = lofj(jl)
                      LOOP_NR5: do ir = 1,nRpts
@@ -1768,34 +1712,30 @@ contains
 #endif
                   enddo
                enddo
+!              Apply flag_jl tag to the spin-independent potential components.........
                do jl = 2,jmax
-                  if ( flag_jl(jl) == 0 ) then
-                     Potential(id)%potL_Coulomb(1:nRpts,jl,ia) = CZERO
-                     Potential(id)%potL_Tilda(1:nRpts,jl,ia) = CZERO
-                  else if ( flag_jl(jl) == 1 ) then
-                     do ir = 1,nRpts
-                        pot_r = real(Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind)
-                        Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(pot_r,ZERO,kind=RealKind)
-                        pot_r = real(Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind)
-                        Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                     enddo
-#ifdef UNCOMMENT
-                  else if (mofj(jl) == 0) then
-                     do ir = 1,nRpts
-                        pot_r = real(Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind)
-                        Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                        pot_r = real(Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind)
-                        Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                     enddo
-                  else if (flag_jl(jl) == 2) then
-                     do ir = 1,nRpts
-                        pot_r = real(cfact*Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind )
-                        Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                        pot_r = real(cfact*Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind )
-                        Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                     enddo
-#endif
-                  endif
+!                 --------------------------------------------------------------
+                  call applyComponentFlag(Potential(id)%potL_Coulomb(:,jl,ia), flag_jl(jl), nRpts, 0)
+                  call applyComponentFlag(Potential(id)%potL_Tilda(:,jl,ia), flag_jl(jl), nRpts, 0)
+!                 --------------------------------------------------------------
+!!                if ( flag_jl(jl) == 0 ) then
+!!                   Potential(id)%potL_Coulomb(1:nRpts,jl,ia) = CZERO
+!!                   Potential(id)%potL_Tilda(1:nRpts,jl,ia) = CZERO
+!!                else if ( flag_jl(jl) == 1 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real(Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind)
+!!                      Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                      pot_r = real(Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind)
+!!                      Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                   enddo
+!!                else if (flag_jl(jl) == 2) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real(cfact*Potential(id)%potL_Coulomb(ir,jl,ia),kind=RealKind )
+!!                      Potential(id)%potL_Coulomb(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                      pot_r = real(cfact*Potential(id)%potL_Tilda(ir,jl,ia),kind=RealKind )
+!!                      Potential(id)%potL_Tilda(ir,jl,ia) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                   enddo
+!!                endif
 #ifdef UNCOMMENT
                   l = lofj(jl)
                   LOOP_NR4: do ir = 1,nRpts
@@ -1813,27 +1753,24 @@ contains
 #endif
                enddo
             enddo
+!           Apply flag_jl tag to the species-independent and spin-independent potential components.........
             do jl = 2,jmax
-               if ( flag_jl(jl) == 0 ) then
-                  Potential(id)%potL_Madelung(1:nRpts,jl) = CZERO
-               else if ( flag_jl(jl) == 1 ) then
-                  do ir = 1,nRpts
-                     pot_r = real(Potential(id)%potL_Madelung(ir,jl),kind=RealKind)
-                     Potential(id)%potL_Madelung(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                  enddo
-#ifdef UNCOMMENT
-               else if (mofj(jl) == 0) then
-                  do ir = 1,nRpts
-                     pot_r = real(Potential(id)%potL_Madelung(ir,jl),kind=RealKind)
-                     Potential(id)%potL_Madelung(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                  enddo
-#endif
-               else if ( flag_jl(jl) == 2 ) then
-                  do ir = 1,nRpts
-                     pot_r = real( cfact*Potential(id)%potL_Madelung(ir,jl),kind=RealKind )
-                     Potential(id)%potL_Madelung(ir,jl)  = cmplx(ZERO,pot_r,kind=CmplxKind)
-                  enddo
-               endif
+!              -----------------------------------------------------------------
+               call applyComponentFlag(Potential(id)%potL_Madelung(:,jl), flag_jl(jl), nRpts, 0)
+!              -----------------------------------------------------------------
+!!             if ( flag_jl(jl) == 0 ) then
+!!                Potential(id)%potL_Madelung(1:nRpts,jl) = CZERO
+!!             else if ( flag_jl(jl) == 1 ) then
+!!                do ir = 1,nRpts
+!!                   pot_r = real(Potential(id)%potL_Madelung(ir,jl),kind=RealKind)
+!!                   Potential(id)%potL_Madelung(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                enddo
+!!             else if ( flag_jl(jl) == 2 ) then
+!!                do ir = 1,nRpts
+!!                   pot_r = real( cfact*Potential(id)%potL_Madelung(ir,jl),kind=RealKind )
+!!                   Potential(id)%potL_Madelung(ir,jl)  = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                enddo
+!!             endif
 #ifdef UNCOMMENT
                l = lofj(jl)
                LOOP_NR2: do ir = 1,nRpts
@@ -1846,26 +1783,22 @@ contains
             enddo
             if (.not.isMTFP) then
                do jl = 2,jmax
-                  if ( flag_jl(jl) == 0 ) then
-                     Potential(id)%potL_Pseudo(1:nRpts,jl) = CZERO
-                  else if ( flag_jl(jl) == 1 ) then
-                     do ir = 1,nRpts
-                        pot_r = real(Potential(id)%potL_Pseudo(ir,jl),kind=RealKind)
-                        Potential(id)%potL_Pseudo(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                     enddo
-#ifdef UNCOMMENT
-                  else if (mofj(jl) == 0) then
-                     do ir = 1,nRpts
-                        pot_r = real(Potential(id)%potL_Pseudo(ir,jl),kind=RealKind)
-                        Potential(id)%potL_Pseudo(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
-                     enddo
-#endif
-                  else if ( flag_jl(jl) == 2 ) then
-                     do ir = 1,nRpts
-                        pot_r = real( cfact*Potential(id)%potL_Pseudo(ir,jl),kind=RealKind )
-                        Potential(id)%potL_Pseudo(ir,jl) = cmplx(ZERO,pot_r,kind=CmplxKind)
-                     enddo
-                  endif
+!                 --------------------------------------------------------------
+                  call applyComponentFlag(Potential(id)%potL_Pseudo(:,jl), flag_jl(jl), nRpts, 0)
+!                 --------------------------------------------------------------
+!!                if ( flag_jl(jl) == 0 ) then
+!!                   Potential(id)%potL_Pseudo(1:nRpts,jl) = CZERO
+!!                else if ( flag_jl(jl) == 1 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real(Potential(id)%potL_Pseudo(ir,jl),kind=RealKind)
+!!                      Potential(id)%potL_Pseudo(ir,jl) = cmplx(pot_r,ZERO,kind=CmplxKind)
+!!                   enddo
+!!                else if ( flag_jl(jl) == 2 ) then
+!!                   do ir = 1,nRpts
+!!                      pot_r = real( cfact*Potential(id)%potL_Pseudo(ir,jl),kind=RealKind )
+!!                      Potential(id)%potL_Pseudo(ir,jl) = cmplx(ZERO,pot_r,kind=CmplxKind)
+!!                   enddo
+!!                endif
 #ifdef UNCOMMENT
                   l = lofj(jl)
                   LOOP_NR3: do ir = 1,nRpts
@@ -1899,39 +1832,9 @@ contains
             enddo
          enddo
 !
-#ifdef POT_DEBUG
-         do ia = 1, Potential(id)%NumSpecies
-            rfac = getLocalSpeciesContent(id,ia)
-            do is = 1,n_spin_pola
-               pot_l => Potential(id)%potL(1:nRpts,1:jmax,is,ia)
-               vol_int(1) = vol_int(1) + rfac*getVolumeIntegration( id, nRpts, &
-                                            r_mesh, kmax, jmax, 0, pot_l, vs_mt )
-               pot_l => Potential(id)%potL_Exch(1:nRpts,1:jmax,is,ia)
-               vol_int(5) = vol_int(5) + rfac*getVolumeIntegration( id, nRpts, &
-                                            r_mesh, kmax, jmax, 0, pot_l, vs_mt )
-            enddo
-            pot_l => Potential(id)%potL_Tilda(1:nRpts,1:jmax,ia)
-            vol_int(2) = vol_int(2) + rfac*getVolumeIntegration( id, nRpts, &
-                                            r_mesh, kmax, jmax, 0, pot_l, vs_mt )
-            pot_l => Potential(id)%potL_Coulomb(1:nRpts,1:jmax,ia)
-            vol_int(6) = vol_int(6) + rfac*getVolumeIntegration( id, nRpts, &
-                                            r_mesh, kmax, jmax, 0, pot_l, vs_mt )
-         enddo
-         pot_l => Potential(id)%potL_Madelung(1:nRpts,1:jmax)
-         vol_int(3) = vol_int(3) + rfac*getVolumeIntegration( id, nRpts, &
-                                            r_mesh, kmax, jmax, 0, pot_l, vs_mt )
-         if (isMTFP) then
-            vol_int(4) = ZERO
-         else
-            pot_l => Potential(id)%potL_Pseudo(1:nRpts,1:jmax)
-            vol_int(4) = vol_int(4) + rfac*getVolumeIntegration( id, nRpts, &
-                                              r_mesh, kmax, jmax, 0, pot_l, vs_mt )
-         endif
-#endif
-!
          Potential(id)%Madelung_Shift = ZERO
       enddo
-      if (MyPE == 0) then
+      if (node_print_level >= 0) then
          write(6,'(/,a,f10.5)')'Time:: computeNewPotentail:: Loop_id 2: ',getTime()-t1
       endif
 !
@@ -1942,7 +1845,7 @@ contains
          V0_inter = V0_inter/getTotalInterstitialVolume()
       endif
       vtmp = HALF*(V0_inter(1)+V0_inter(n_spin_pola))
-      if ( maxval(print_level) >= 0 ) then
+      if ( node_print_level >= 0 ) then
          write(6,'(/,a,2x,2d16.8)')"Potential shift V0_inter =", V0_inter
       endif
 !
@@ -1964,23 +1867,10 @@ contains
             enddo
          enddo
       enddo
-      if (MyPE == 0) then
+      if (node_print_level >= 0) then
          write(6,'(/,a,f10.5)')'Time:: computeNewPotentail:: Loop_id 3: ',getTime()-t1
       endif
       v_shift(1:n_spin_pola) = V0_inter(1:n_spin_pola)
-!
-#ifdef POT_DEBUG
-      call GlobalSumInGroup(GroupID,vol_int,6)
-      vol_int(1:6) = vol_int(1:6)/getSystemVolume()
-!
-      write(6,'(/,a,/)')   'Volume average potential before shift:'
-      write(6,'(a,2f13.6)') "             Total    :", vol_int(1)
-      write(6,'(a,f13.6)')  '             Tilda    :', vol_int(2)
-      write(6,'(a,f13.6)')  '             Madelung :', vol_int(3)
-      write(6,'(a,f13.6)')  '             Pseudo   :', vol_int(4)
-      write(6,'(a,f13.6)')  '             Exchg    :', vol_int(5)
-      write(6,'(a,f13.6,/)')'             Coulomb  :', vol_int(6)
-#endif
 !
       vdif(1) = V0_inter(n_spin_pola) - V0_inter(1)
       MadelungShiftTable = ZERO
@@ -1995,13 +1885,54 @@ contains
 !     ================================================================
 #ifdef TIMING
       t0 = getTime()-t0
-      write(6,'(a,f10.5)')' PotentialGeneration ::  Time:',t0
+      if (node_print_level >= 0) then
+         write(6,'(a,f10.5)')' PotentialGeneration ::  Time:',t0
+      endif
 #endif
    endif
 !
    nullify(p_flags, flag_jl)
 !
    end subroutine computeNewPotential
+!  ===================================================================
+!
+!  *******************************************************************
+!
+!  ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+   subroutine applyComponentFlag(potarray, pflag, nRpts, symm_mode)
+!  ===================================================================
+   implicit none
+!
+   integer (kind=IntKind), intent(in) :: pflag, nRpts, symm_mode
+   integer (kind=IntKind) :: ir
+!
+   real (kind=RealKind) :: pot_r
+!
+   complex (kind=CmplxKind), intent(inout) :: potarray(nRpts)
+   complex (kind=CmplxKind), parameter :: cfact = -SQRTm1
+!
+!
+   if (symm_mode == 0) then
+      if ( pflag == 0 ) then
+         potarray = CZERO
+      else if ( pflag == 1 ) then
+         do ir = 1,nRpts
+            pot_r = real(potarray(ir),kind=RealKind)
+            potarray(ir) = cmplx(pot_r,ZERO,kind=CmplxKind)
+         enddo
+      else if (pflag == 2) then
+         do ir = 1,nRpts
+            pot_r = real(cfact*potarray(ir),kind=RealKind )
+            potarray(ir) = cmplx(ZERO,pot_r,kind=CmplxKind)
+         enddo
+      endif
+   else ! This needs to be checked if pflag=1 and pflag=2 tags can be applied as well
+      if ( pflag == 0 ) then
+         potarray = CZERO
+      endif
+   endif
+!
+   end subroutine applyComponentFlag
 !  ===================================================================
 !
 !  *******************************************************************
@@ -2201,9 +2132,15 @@ contains
       call GlobalSumInGroup(GroupID,sums,2)
 !     ----------------------------------------------------------------
 !
-      do na=1, LocalNumAtoms
-         vmt1(na)=vmt1(na)-sums(1)/sums(2)
-      enddo
+      if (abs(sums(2)) < TEN2m8) then
+!        -------------------------------------------------------------
+         call ErrorHandler('calSphPotential','sums(2) is ZERO',sums(2))
+!        -------------------------------------------------------------
+      else
+         do na=1, LocalNumAtoms
+            vmt1(na)=vmt1(na)-sums(1)/sums(2)
+         enddo
+      endif
    endif
 !
    nullify( madmat )
@@ -3565,7 +3502,7 @@ contains
 !
       if ( jmax_pot==1 .and. lmax_rho_max==0 ) then
          mad => getMadelungMatrix(local_id)
-         dlm_0(1:GlobalNumAtoms,1) = cmplx(mad,ZERO,kind=RealKind)
+         dlm_0(1:GlobalNumAtoms,1) = cmplx(mad,ZERO,kind=CmplxKind)
          a0 = ONE
          dlm => dlm_0
          dlf_0(1) = ONE
@@ -4995,6 +4932,10 @@ contains
    endif
 !
    if (present(grad)) then
+      if ( node_print_level >= 0 ) then
+         call WarningHandler('getPotentialAtPoint',                      &
+                             'GGA is not properly implemented in the FP case: grad[rho] is set to 0 for now.')
+      endif
       grad = ZERO
    endif
 !
